@@ -1,0 +1,27 @@
+[package]
+name = "bmcshell"
+version = "0.1.0"
+edition = "2021"
+description = "Rust CLI and interactive shell for BMC testing with Redfish and SSH support"
+license = "Apache-2.0"
+
+[dependencies]
+anyhow = "1.0"
+async-trait = "0.1"
+clap = { version = "4.5", features = ["derive", "env"] }
+colored = "2.1"
+crossterm = "0.28"
+dirs = "5.0"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+russh = "0.48"
+russh-keys = "0.48"
+reedline = "0.54"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+shell-words = "1.1"
+thiserror = "2.0"
+tokio = { version = "1.43", features = ["full"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rcgen = { version = "0.14.12", default-features = false, features = ["ring", "pem"] }
+

@@ -1,0 +1,5 @@
+[target.aarch64-apple-darwin]
+# Avoid Homebrew gcc-14 stale include-fixed headers when building C crates like `ring`
+[env]
+CC_aarch64_apple_darwin = { value = "/usr/bin/clang", force = true }
+CPPFLAGS_aarch64_apple_darwin = { value = "", force = true }

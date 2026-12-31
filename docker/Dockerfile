@@ -1,0 +1,39 @@
+# Build from the Rust/bmcshell directory (registry.redhat.io needs `podman login registry.redhat.io`):
+#   docker build -f docker/Dockerfile -t bmcshell:latest .
+# Without a Red Hat login, the same image is available anonymously:
+#   --build-arg BASE_IMAGE=registry.access.redhat.com/ubi9/ubi-minimal:latest
+
+ARG BASE_IMAGE=registry.redhat.io/ubi9/ubi-minimal:latest
+
+FROM ${BASE_IMAGE} AS build
+
+RUN microdnf install -y rust-toolset gcc make && microdnf clean all
+
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY src ./src
+COPY resources ./resources
+RUN cargo build --release --locked
+
+
+FROM ${BASE_IMAGE}
+
+ENV LANG=C.UTF-8
+
+# Tools used by bmcshell commands (tar, vi, openssl) and handy for debugging
+RUN microdnf install -y tar gzip findutils vim-minimal openssl procps-ng iproute iputils shadow-utils && \
+    microdnf clean all
+
+COPY --from=build /src/target/release/bmcshell /usr/local/bin/bmcshell
+
+# Non-root user. Its home is /home/root so that the ~/.ssh mounted by the extension and bmcshell.sh
+# (-v $HOME/.ssh/:/home/root/.ssh/) is the one bmcshell reads.
+RUN useradd -m -u 1001 -d /home/root bmcshell && \
+    mkdir -p /bmcshellhome && chown bmcshell:bmcshell /bmcshellhome
+
+COPY docker/start.sh /start.sh
+RUN chmod 755 /start.sh
+
+USER 1001
+ENV HOME=/home/root
+ENTRYPOINT ["/start.sh"]
