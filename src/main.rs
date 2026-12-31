@@ -55,6 +55,11 @@ struct CliArgs {
     #[arg(long, env = "BMCSHELL_SSE_PORT")]
     sse_port: Option<u16>,
 
+    /// IPv4 address of the journal stream listener (default: 127.0.0.1). Inside a container with a
+    /// published port, use the container's own address; 0.0.0.0 is refused.
+    #[arg(long, env = "BMCSHELL_SSE_BIND", default_value = "127.0.0.1")]
+    sse_bind: std::net::Ipv4Addr,
+
     /// Optional single command to execute non-interactively (otherwise starts REPL)
     #[arg(trailing_var_arg = true)]
     command: Vec<String>,
@@ -101,14 +106,14 @@ async fn main() -> anyhow::Result<()> {
         "bmcshell (Rust) — type `help` for commands, `exit` to quit.".cyan()
     );
 
-    match sse_server::start(args.sse_port).await {
-        Ok(port) => println!("Journal stream: https://127.0.0.1:{}/sse/journal", port),
+    match sse_server::start(args.sse_port, args.sse_bind).await {
+        Ok(port) => println!("Journal stream: https://{}:{}/sse/journal", args.sse_bind, port),
         Err(e) => eprintln!("{} {}", "Journal stream not started:".yellow(), e),
     }
 
     // Interactive completion menu: TAB opens it and moves the selection, Enter inserts the
     // selected entry (a directory ends in `/`, so the next TAB lists its contents).
-    let history_path = dirs::home_dir().map(|h| h.join(".bmcshell_history"));
+    let history_path = state::state_dir().map(|h| h.join(".bmcshell_history"));
     let mut rl = Reedline::create()
         .with_completer(Box::new(ShellHelper::new(state.clone(), ssh.clone())))
         .with_menu(completion_menu())

@@ -29,7 +29,11 @@ COPY --from=build /src/target/release/bmcshell /usr/local/bin/bmcshell
 # Non-root user. Its home is /home/root so that the ~/.ssh mounted by the extension and bmcshell.sh
 # (-v $HOME/.ssh/:/home/root/.ssh/) is the one bmcshell reads.
 RUN useradd -m -u 1001 -d /home/root bmcshell && \
-    mkdir -p /bmcshellhome && chown bmcshell:bmcshell /bmcshellhome
+    mkdir -p /bmcshellhome /bmcshellstate && chown bmcshell:bmcshell /bmcshellhome /bmcshellstate
+
+# Saved machine/user/settings and history live in a volume (-v bmcshellstate:/bmcshellstate), so they
+# survive the container (it runs with --rm and its home is discarded)
+ENV BMCSHELL_STATE_DIR=/bmcshellstate
 
 COPY docker/start.sh /start.sh
 RUN chmod 755 /start.sh

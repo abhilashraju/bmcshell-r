@@ -2,7 +2,8 @@
 //! so the VS Code bmcshell extension can show the journal lines captured by `journal.start` and
 //! `journal.subscribe`.
 //!
-//! The listener only binds to 127.0.0.1 and uses a self-signed certificate generated at start-up.
+//! The listener binds to one address (127.0.0.1 unless told otherwise, never 0.0.0.0) and uses a
+//! self-signed certificate generated at start-up.
 
 use std::net::Ipv4Addr;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
@@ -97,16 +98,19 @@ fn matches_any(filters: &[String], line: &str) -> bool {
     })
 }
 
-/// Starts the endpoint on `port`, or on the first free port from [`DEFAULT_PORT`] when none is
-/// given. Returns the port, or the reason it could not start.
-pub async fn start(port: Option<u16>) -> Result<u16, String> {
+/// Starts the endpoint on `bind`:`port`, or on the first free port from [`DEFAULT_PORT`] when none
+/// is given. Returns the port, or the reason it could not start.
+pub async fn start(port: Option<u16>, bind: Ipv4Addr) -> Result<u16, String> {
+    if bind.is_unspecified() {
+        return Err("refusing to listen on all interfaces (0.0.0.0)".to_string());
+    }
     let candidates: Vec<u16> = match port {
         Some(p) => vec![p],
         None => (DEFAULT_PORT..DEFAULT_PORT + PORT_ATTEMPTS).collect(),
     };
     let mut listener = None;
     for p in candidates {
-        if let Ok(l) = TcpListener::bind((Ipv4Addr::LOCALHOST, p)).await {
+        if let Ok(l) = TcpListener::bind((bind, p)).await {
             listener = Some((l, p));
             break;
         }
@@ -267,7 +271,8 @@ mod tests {
             let l = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
             l.local_addr().unwrap().port()
         };
-        let port = start(Some(free)).await.unwrap();
+        let port = start(Some(free), Ipv4Addr::LOCALHOST).await.unwrap();
+        assert!(start(Some(free), Ipv4Addr::UNSPECIFIED).await.is_err());
         assert_eq!(super::port(), Some(port));
 
         let verifier = Arc::new(AcceptAnyCert);

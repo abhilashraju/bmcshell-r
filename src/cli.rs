@@ -889,24 +889,18 @@ fn select_recur_impl<'a>(
 
 async fn load_machines_entries(state: &SharedState, filter: &str) -> Result<Vec<MenuEntry>> {
     let shell_home = state.read().await.shell_home.clone();
-    let candidates = [
-        PathBuf::from(&shell_home).join("machines"),
-        PathBuf::from("machines"),
-    ];
-    let path = candidates.into_iter().find(|p| p.exists()).ok_or_else(|| {
+    let machines = crate::state::read_machines(&shell_home).ok_or_else(|| {
         BmcError::InvalidArgs("No `machines` file found in current dir or shellhome.".to_string())
     })?;
-    let content = tokio::fs::read_to_string(path).await?;
     let needle = if filter == "*" {
         None
     } else {
         Some(filter.to_lowercase())
     };
 
-    let entries = content
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+    let entries = machines
+        .iter()
+        .map(String::as_str)
         .filter(|l| match &needle {
             None => true,
             Some(n) => l.to_lowercase().contains(n),

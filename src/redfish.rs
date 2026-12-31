@@ -88,14 +88,17 @@ impl RedfishClient {
             BmcError::Ssh("Session created but X-Auth-Token header was missing".to_string())
         })?;
 
-        let mut s = self.state.write().await;
-        s.token = Some(token.clone());
-        s.last_curl = Some(format!(
-            "curl {} -X POST {} -H 'Content-Type: application/json' -d '{{\"UserName\":\"{}\",\"Password\":\"***\"}}'",
-            if insecure_tls { "-k" } else { "" },
-            url,
-            username
-        ));
+        {
+            let mut s = self.state.write().await;
+            s.token = Some(token.clone());
+            s.last_curl = Some(format!(
+                "curl {} -X POST {} -H 'Content-Type: application/json' -d '{{\"UserName\":\"{}\",\"Password\":\"***\"}}'",
+                if insecure_tls { "-k" } else { "" },
+                url,
+                username
+            ));
+        }
+        crate::state::remember_connected_machine(&self.state).await;
 
         Ok(token)
     }

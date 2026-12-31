@@ -276,8 +276,86 @@ impl AppState {
     }
 }
 
+/// Where the shell keeps its saved settings and history: `BMCSHELL_STATE_DIR` (a volume in the
+/// container, whose home is discarded on exit), else the home directory.
+pub fn state_dir() -> Option<PathBuf> {
+    match std::env::var_os("BMCSHELL_STATE_DIR") {
+        Some(dir) if !dir.is_empty() => Some(PathBuf::from(dir)),
+        _ => dirs::home_dir(),
+    }
+}
+
 fn config_file_path() -> Option<PathBuf> {
-    dirs::home_dir().map(|h| h.join(".config").join("bmcshell").join("config.json"))
+    state_dir().map(|h| h.join(".config").join("bmcshell").join("config.json"))
+}
+
+/// The `machines` files, in reading order: the shell home, the current directory and the state
+/// directory (where new entries go when the other files cannot be written, as in the container).
+fn machines_files(shell_home: &str) -> Vec<PathBuf> {
+    let mut files = vec![PathBuf::from(shell_home).join("machines"), PathBuf::from("machines")];
+    if let Some(dir) = state_dir() {
+        files.push(dir.join("machines"));
+    }
+    files
+}
+
+/// Entries of all existing `machines` files (comments and blank lines skipped, duplicates dropped);
+/// `None` when there is no such file.
+pub fn read_machines(shell_home: &str) -> Option<Vec<String>> {
+    let mut found = false;
+    let mut names: Vec<String> = Vec::new();
+    for path in machines_files(shell_home) {
+        let Ok(content) = fs::read_to_string(&path) else {
+            continue;
+        };
+        found = true;
+        for line in content.lines().map(str::trim) {
+            if !line.is_empty() && !line.starts_with('#') && !names.iter().any(|n| n == line) {
+                names.push(line.to_string());
+            }
+        }
+    }
+    found.then_some(names)
+}
+
+/// Adds `machine` to the first writable `machines` file unless it is already listed, so it can be
+/// picked from the list later. Called once a connection to the machine has worked.
+pub fn remember_machine(shell_home: &str, machine: &str) {
+    let machine = machine.trim();
+    if machine.is_empty() || read_machines(shell_home).is_some_and(|m| m.iter().any(|n| n == machine)) {
+        return;
+    }
+    let files = machines_files(shell_home);
+    let last = files.len() - 1;
+    for (i, path) in files.iter().enumerate() {
+        if !path.exists() && i != last {
+            continue;
+        }
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            let _ = fs::create_dir_all(parent);
+        }
+        let existing = fs::read_to_string(path).unwrap_or_default();
+        let separator = if existing.is_empty() || existing.ends_with('\n') { "" } else { "\n" };
+        let appended = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .and_then(|mut f| write!(f, "{}{}\n", separator, machine));
+        if appended.is_ok() {
+            return;
+        }
+    }
+}
+
+/// Records the current machine in the `machines` file after a successful connection.
+pub async fn remember_connected_machine(state: &SharedState) {
+    let (shell_home, machine) = {
+        let s = state.read().await;
+        (s.shell_home.clone(), s.machine.clone())
+    };
+    if let Some(machine) = machine {
+        remember_machine(&shell_home, &machine);
+    }
 }
 
 pub type SharedState = Arc<RwLock<AppState>>;
@@ -289,6 +367,25 @@ pub fn new_shared_state(initial: AppState) -> SharedState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remembers_a_connected_machine_once() {
+        let dir = std::env::temp_dir().join(format!("bmcshell_machines_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // no trailing newline: the new entry must start on its own line
+        std::fs::write(dir.join("machines"), "# lab\nbmc1").unwrap();
+        let home = dir.to_string_lossy().into_owned();
+
+        remember_machine(&home, "unit-test-bmc2.example");
+        remember_machine(&home, "unit-test-bmc2.example");
+        remember_machine(&home, "bmc1");
+
+        let content = std::fs::read_to_string(dir.join("machines")).unwrap();
+        assert_eq!(content, "# lab\nbmc1\nunit-test-bmc2.example\n");
+        let names = read_machines(&home).unwrap();
+        assert!(names.contains(&"unit-test-bmc2.example".to_string()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn base_url_requires_machine() {

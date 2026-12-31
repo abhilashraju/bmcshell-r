@@ -287,21 +287,9 @@ fn remote(kind: ArgKind, token_start: usize, prefix: &str, state: Option<&AppSta
     )
 }
 
-/// Entries of the `machines` file (in the shell home or the current directory).
+/// Entries of the `machines` files (shell home, current directory, state directory).
 fn list_machines(shell_home: &str) -> Vec<String> {
-    let candidates = [Path::new(shell_home).join("machines"), PathBuf::from("machines")];
-    let Some(path) = candidates.into_iter().find(|p| p.exists()) else {
-        return Vec::new();
-    };
-    std::fs::read_to_string(path)
-        .map(|c| {
-            c.lines()
-                .map(str::trim)
-                .filter(|l| !l.is_empty() && !l.starts_with('#'))
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default()
+    crate::state::read_machines(shell_home).unwrap_or_default()
 }
 
 /// Every command the shell understands.
@@ -931,7 +919,8 @@ mod tests {
 
         let (_, pairs) = complete_line("r my", 4, Some(&s));
         assert_eq!(replacements(pairs), vec!["myscript"]);
-        assert_eq!(list_machines(&s.shell_home), vec!["bmc1", "bmc2"]);
+        // the shell home file comes first; other machines files (current dir, state dir) may add more
+        assert!(list_machines(&s.shell_home).starts_with(&["bmc1".to_string(), "bmc2".to_string()]));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

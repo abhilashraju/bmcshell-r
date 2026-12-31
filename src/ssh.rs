@@ -84,6 +84,7 @@ impl SshManager {
         }
 
         let handle = connect_other(&host, port, &user, password).await?;
+        crate::state::remember_connected_machine(&self.state).await;
 
         let arc_handle = Arc::new(handle);
         let new_key = Self::cache_key(&host, port, &user);
