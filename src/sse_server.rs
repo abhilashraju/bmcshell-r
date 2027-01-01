@@ -1,6 +1,7 @@
-//! HTTPS server-sent-events endpoint (`GET /sse/journal`), the same one the Java bmcshell serves,
-//! so the VS Code bmcshell extension can show the journal lines captured by `journal.start` and
-//! `journal.subscribe`.
+//! HTTPS server the Java bmcshell also runs:
+//! - `GET /sse/journal`, a server-sent-events stream of the journal lines captured by
+//!   `journal.start` and `journal.subscribe`, for the VS Code bmcshell extension;
+//! - `GET|POST /graphql` and `GET /graphql/subscribe`, relayed to the BMC (see [`crate::graphql_relay`]).
 //!
 //! The listener binds to one address (127.0.0.1 unless told otherwise, never 0.0.0.0) and uses a
 //! self-signed certificate generated at start-up.
@@ -15,6 +16,9 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{broadcast, Semaphore};
 use tokio_rustls::TlsAcceptor;
 
+use crate::graphql_relay;
+use crate::state::SharedState;
+
 /// First port tried when none is given; the next ones are tried when it is taken, so a second
 /// shell lands on 8444 like the extension expects.
 pub const DEFAULT_PORT: u16 = 8443;
@@ -22,6 +26,7 @@ const PORT_ATTEMPTS: u16 = 10;
 const BUFFERED_LINES: usize = 1024;
 const MAX_CLIENTS: usize = 64;
 const MAX_REQUEST_BYTES: usize = 8 * 1024;
+const MAX_BODY_BYTES: usize = 1024 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const KEEP_ALIVE: Duration = Duration::from_secs(15);
 
@@ -99,8 +104,9 @@ fn matches_any(filters: &[String], line: &str) -> bool {
 }
 
 /// Starts the endpoint on `bind`:`port`, or on the first free port from [`DEFAULT_PORT`] when none
-/// is given. Returns the port, or the reason it could not start.
-pub async fn start(port: Option<u16>, bind: Ipv4Addr) -> Result<u16, String> {
+/// is given. GraphQL requests are relayed to the machine in `state`. Returns the port, or the
+/// reason it could not start.
+pub async fn start(port: Option<u16>, bind: Ipv4Addr, state: SharedState) -> Result<u16, String> {
     if bind.is_unspecified() {
         return Err("refusing to listen on all interfaces (0.0.0.0)".to_string());
     }
@@ -118,7 +124,7 @@ pub async fn start(port: Option<u16>, bind: Ipv4Addr) -> Result<u16, String> {
     let Some((listener, port)) = listener else {
         return Err("no free port to listen on".to_string());
     };
-    let acceptor = TlsAcceptor::from(Arc::new(tls_config()?));
+    let acceptor = TlsAcceptor::from(Arc::new(tls_config(bind)?));
 
     hub().port.store(port, Ordering::Relaxed);
     let slots = Arc::new(Semaphore::new(MAX_CLIENTS));
@@ -131,8 +137,9 @@ pub async fn start(port: Option<u16>, bind: Ipv4Addr) -> Result<u16, String> {
                 continue; // too many clients: drop the connection
             };
             let acceptor = acceptor.clone();
+            let state = state.clone();
             tokio::spawn(async move {
-                serve(stream, acceptor).await;
+                serve(stream, acceptor, state).await;
                 drop(permit);
             });
         }
@@ -147,8 +154,11 @@ fn provider() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }
 
-fn tls_config() -> Result<rustls::ServerConfig, String> {
-    let names = vec!["localhost".to_string(), Ipv4Addr::LOCALHOST.to_string()];
+fn tls_config(bind: Ipv4Addr) -> Result<rustls::ServerConfig, String> {
+    let mut names = vec!["localhost".to_string(), Ipv4Addr::LOCALHOST.to_string()];
+    if !bind.is_loopback() {
+        names.push(bind.to_string());
+    }
     let key_pair = rcgen::generate_simple_self_signed(names).map_err(|_| "cannot create a TLS certificate")?;
     let cert = key_pair.cert.der().clone();
     let key = rustls::pki_types::PrivatePkcs8KeyDer::from(key_pair.signing_key.serialize_der());
@@ -160,43 +170,97 @@ fn tls_config() -> Result<rustls::ServerConfig, String> {
         .map_err(|_| "cannot use the TLS certificate".to_string())
 }
 
-async fn serve(stream: TcpStream, acceptor: TlsAcceptor) {
+async fn serve(stream: TcpStream, acceptor: TlsAcceptor, state: SharedState) {
     let Ok(Ok(mut tls)) = tokio::time::timeout(REQUEST_TIMEOUT, acceptor.accept(stream)).await else {
         return;
     };
-    let Some(target) = tokio::time::timeout(REQUEST_TIMEOUT, read_request_target(&mut tls))
-        .await
-        .ok()
-        .flatten()
-    else {
-        let _ = tls.write_all(response(400, "Bad Request").as_bytes()).await;
-        return;
-    };
-    if target != "/sse/journal" {
-        let _ = tls.write_all(response(404, "Not Found").as_bytes()).await;
-        return;
-    }
-    stream_journal(tls).await;
-}
-
-/// Reads the request head and returns the path of a `GET` request (without the query string).
-async fn read_request_target<S: AsyncReadExt + Unpin>(stream: &mut S) -> Option<String> {
-    let mut head = Vec::new();
-    let mut chunk = [0u8; 1024];
-    while !head.windows(4).any(|w| w == b"\r\n\r\n") {
-        let n = stream.read(&mut chunk).await.ok()?;
-        if n == 0 || head.len() + n > MAX_REQUEST_BYTES {
-            return None;
+    let req = match tokio::time::timeout(REQUEST_TIMEOUT, read_request(&mut tls)).await {
+        Ok(Ok(req)) => req,
+        Ok(Err((code, reason))) => {
+            let _ = tls.write_all(response(code, reason).as_bytes()).await;
+            return;
         }
-        head.extend_from_slice(&chunk[..n]);
+        Err(_) => return,
+    };
+    if req.method == "GET" && req.path == "/sse/journal" {
+        stream_journal(tls).await;
+    } else if !graphql_relay::handle(&mut tls, &state, &req).await {
+        let _ = tls.write_all(response(404, "Not Found").as_bytes()).await;
     }
-    parse_request_target(&String::from_utf8_lossy(&head))
 }
 
-fn parse_request_target(head: &str) -> Option<String> {
-    let mut parts = head.lines().next()?.split_whitespace();
+/// A request as far as the server cares: the path and query string are split, header names are
+/// lower case.
+#[derive(Debug, Clone)]
+pub struct Request {
+    pub method: String,
+    pub path: String,
+    pub query: Option<String>,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+/// Reads a request with a `Content-Length` body of at most [`MAX_BODY_BYTES`]. The error is the
+/// status to answer with.
+async fn read_request<S: AsyncReadExt + Unpin>(stream: &mut S) -> Result<Request, (u16, &'static str)> {
+    const BAD: (u16, &str) = (400, "Bad Request");
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 1024];
+    let head_end = loop {
+        if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break i + 4;
+        }
+        let n = stream.read(&mut chunk).await.map_err(|_| BAD)?;
+        if n == 0 || buf.len() + n > MAX_REQUEST_BYTES {
+            return Err(BAD);
+        }
+        buf.extend_from_slice(&chunk[..n]);
+    };
+    let mut req = parse_head(&String::from_utf8_lossy(&buf[..head_end])).ok_or(BAD)?;
+    let header = |name: &str| req.headers.iter().find(|(n, _)| n == name).map(|(_, v)| v.as_str());
+    if header("transfer-encoding").is_some() {
+        return Err((501, "Not Implemented"));
+    }
+    let length: usize = match header("content-length") {
+        Some(v) => v.parse().map_err(|_| BAD)?,
+        None => 0,
+    };
+    if length > MAX_BODY_BYTES {
+        return Err((413, "Payload Too Large"));
+    }
+    let mut body = buf.split_off(head_end);
+    body.truncate(length);
+    while body.len() < length {
+        let n = stream.read(&mut chunk).await.map_err(|_| BAD)?;
+        if n == 0 {
+            return Err(BAD);
+        }
+        body.extend_from_slice(&chunk[..n.min(length - body.len())]);
+    }
+    req.body = body;
+    Ok(req)
+}
+
+/// Parses the request line and the headers of a request head.
+fn parse_head(head: &str) -> Option<Request> {
+    let mut lines = head.split("\r\n");
+    let mut parts = lines.next()?.split_whitespace();
     let (method, target) = (parts.next()?, parts.next()?);
-    (method == "GET").then(|| target.split('?').next().unwrap_or(target).to_string())
+    let (path, query) = match target.split_once('?') {
+        Some((p, q)) => (p, Some(q.to_string())),
+        None => (target, None),
+    };
+    let headers = lines
+        .filter_map(|l| l.split_once(':'))
+        .map(|(n, v)| (n.trim().to_lowercase(), v.trim().to_string()))
+        .collect();
+    Some(Request {
+        method: method.to_string(),
+        path: path.to_string(),
+        query,
+        headers,
+        body: Vec::new(),
+    })
 }
 
 fn response(code: u16, reason: &str) -> String {
@@ -256,13 +320,28 @@ mod tests {
     }
 
     #[test]
-    fn request_target_needs_a_get() {
-        assert_eq!(
-            parse_request_target("GET /sse/journal?x=1 HTTP/1.1\r\nHost: a\r\n\r\n").as_deref(),
-            Some("/sse/journal")
-        );
-        assert_eq!(parse_request_target("POST /sse/journal HTTP/1.1\r\n\r\n"), None);
-        assert_eq!(parse_request_target(""), None);
+    fn request_head_is_split_into_path_query_and_headers() {
+        let req = parse_head("POST /graphql?a=1&b=2 HTTP/1.1\r\nHost: a\r\nX-Auth-Token: t\r\n\r\n").unwrap();
+        assert_eq!(req.method, "POST");
+        assert_eq!(req.path, "/graphql");
+        assert_eq!(req.query.as_deref(), Some("a=1&b=2"));
+        assert!(req.headers.contains(&("x-auth-token".to_string(), "t".to_string())));
+        assert!(parse_head("GET /sse/journal HTTP/1.1\r\n\r\n").unwrap().query.is_none());
+        assert!(parse_head("").is_none());
+    }
+
+    #[tokio::test]
+    async fn request_body_follows_the_content_length() {
+        let raw = b"POST /graphql HTTP/1.1\r\nContent-Length: 5\r\n\r\nhelloEXTRA";
+        let req = read_request(&mut &raw[..]).await.unwrap();
+        assert_eq!(req.body, b"hello");
+
+        let raw = b"POST /graphql HTTP/1.1\r\nContent-Length: 9999999\r\n\r\n";
+        assert_eq!(read_request(&mut &raw[..]).await.unwrap_err().0, 413);
+        let raw = b"POST /graphql HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n";
+        assert_eq!(read_request(&mut &raw[..]).await.unwrap_err().0, 501);
+        let raw = b"POST /graphql HTTP/1.1\r\nContent-Length: 5\r\n\r\nhe";
+        assert_eq!(read_request(&mut &raw[..]).await.unwrap_err().0, 400);
     }
 
     #[tokio::test]
@@ -271,8 +350,9 @@ mod tests {
             let l = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
             l.local_addr().unwrap().port()
         };
-        let port = start(Some(free), Ipv4Addr::LOCALHOST).await.unwrap();
-        assert!(start(Some(free), Ipv4Addr::UNSPECIFIED).await.is_err());
+        let state = crate::state::new_shared_state(crate::state::AppState::default());
+        let port = start(Some(free), Ipv4Addr::LOCALHOST, state.clone()).await.unwrap();
+        assert!(start(Some(free), Ipv4Addr::UNSPECIFIED, state).await.is_err());
         assert_eq!(super::port(), Some(port));
 
         let verifier = Arc::new(AcceptAnyCert);

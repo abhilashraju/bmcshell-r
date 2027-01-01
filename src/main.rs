@@ -8,6 +8,7 @@ mod dump_list;
 mod error;
 mod extra_cmds;
 mod flag_table;
+mod graphql_relay;
 mod help;
 mod hw_cmds;
 mod net_cmds;
@@ -106,8 +107,11 @@ async fn main() -> anyhow::Result<()> {
         "bmcshell (Rust) — type `help` for commands, `exit` to quit.".cyan()
     );
 
-    match sse_server::start(args.sse_port, args.sse_bind).await {
-        Ok(port) => println!("Journal stream: https://{}:{}/sse/journal", args.sse_bind, port),
+    match sse_server::start(args.sse_port, args.sse_bind, state.clone()).await {
+        Ok(port) => {
+            println!("Journal stream: https://{}:{}/sse/journal", args.sse_bind, port);
+            println!("GraphQL relay:  https://{}:{}/graphql (and /graphql/subscribe)", args.sse_bind, port);
+        }
         Err(e) => eprintln!("{} {}", "Journal stream not started:".yellow(), e),
     }
 
