@@ -106,7 +106,8 @@ impl SshManager {
         self.exec_raw(command, None, Duration::from_secs(30)).await
     }
 
-    /// Run a command on the active session, optionally feeding `stdin` to it.
+    /// Run a command on the active session (with sudo privilege unless logged in as root),
+    /// optionally feeding `stdin` to it.
     pub async fn exec_raw(
         &self,
         command: &str,
@@ -114,7 +115,16 @@ impl SshManager {
         timeout: Duration,
     ) -> Result<CommandOutput> {
         let handle = self.get_or_connect().await?;
-        run_on(&handle, command, stdin, timeout).await
+        let command = self.privileged(command).await;
+        run_on(&handle, &command, stdin, timeout).await
+    }
+
+    async fn privileged(&self, command: &str) -> String {
+        if self.state.read().await.username == "root" {
+            command.to_string()
+        } else {
+            with_sudo(command)
+        }
     }
 
     /// Stream stdout/stderr lines from a long-running remote command until it exits or `cancel` is notified.
@@ -128,6 +138,8 @@ impl SshManager {
         F: FnMut(&str) + Send,
     {
         let handle = self.get_or_connect().await?;
+        let command = self.privileged(command).await;
+        let command = command.as_str();
         let mut channel = handle
             .channel_open_session()
             .await
@@ -267,6 +279,17 @@ impl SshManager {
         let mut active = self.active_key.lock().await;
         *active = None;
         count
+    }
+}
+
+/// Run `cmd` as root: `sudo -i sh -c '<cmd>'`, so pipes, redirects and chains are all
+/// privileged. Commands that already start with `sudo` are left untouched.
+pub(crate) fn with_sudo(cmd: &str) -> String {
+    let cmd = cmd.trim();
+    if cmd == "sudo" || cmd.starts_with("sudo ") {
+        cmd.to_string()
+    } else {
+        format!("sudo -i sh -c '{}'", cmd.replace('\'', "'\\''"))
     }
 }
 
