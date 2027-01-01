@@ -172,11 +172,33 @@ pub enum DispatchOutcome {
     Exit,
 }
 
+/// Runs a line typed at the prompt and records it in the command history.
 pub fn dispatch_line<'a>(
     line: &'a str,
     state: &'a SharedState,
     redfish: &'a RedfishClient,
     ssh: &'a SshManager,
+) -> Pin<Box<dyn Future<Output = Result<DispatchOutcome>> + Send + 'a>> {
+    dispatch_line_impl(line, state, redfish, ssh, true)
+}
+
+/// Runs a line of a script. Only the command that started the script (`r <file>`) is in the
+/// history, not the lines it runs, so `save` stores that command.
+pub fn dispatch_script_line<'a>(
+    line: &'a str,
+    state: &'a SharedState,
+    redfish: &'a RedfishClient,
+    ssh: &'a SshManager,
+) -> Pin<Box<dyn Future<Output = Result<DispatchOutcome>> + Send + 'a>> {
+    dispatch_line_impl(line, state, redfish, ssh, false)
+}
+
+fn dispatch_line_impl<'a>(
+    line: &'a str,
+    state: &'a SharedState,
+    redfish: &'a RedfishClient,
+    ssh: &'a SshManager,
+    record: bool,
 ) -> Pin<Box<dyn Future<Output = Result<DispatchOutcome>> + Send + 'a>> {
     Box::pin(async move {
         let trimmed = line.trim();
@@ -187,7 +209,7 @@ pub fn dispatch_line<'a>(
         let args = shell_words::split(trimmed)
             .map_err(|e| BmcError::InvalidArgs(format!("Parse error: {}", e)))?;
 
-        if !matches!(args.first().map(String::as_str), Some("save")) {
+        if record && !matches!(args.first().map(String::as_str), Some("save")) {
             state.write().await.command_history.push(trimmed.to_string());
         }
 
@@ -963,7 +985,7 @@ fn run_script_file<'a>(
             content = content.replace(&format!("${}", i + 1), arg);
         }
         for line in content.lines() {
-            if let DispatchOutcome::Exit = dispatch_line(line, state, redfish, ssh).await? {
+            if let DispatchOutcome::Exit = dispatch_script_line(line, state, redfish, ssh).await? {
                 break;
             }
         }

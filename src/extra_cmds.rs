@@ -8,7 +8,7 @@ use colored::Colorize;
 use reqwest::Method;
 use serde_json::{json, Value};
 
-use crate::cli::{dispatch_line, run_ssh_and_print, COMMANDS};
+use crate::cli::{dispatch_script_line, run_ssh_and_print, COMMANDS};
 use crate::crypto_cmds::CRYPTO_COMMANDS;
 use crate::dbus::DBUS_COMMANDS;
 use crate::dt_sysctl::DT_SYSCTL_COMMANDS;
@@ -700,7 +700,7 @@ async fn run_script_by_name(
         for (idx, val) in args.iter().enumerate() {
             line = line.replace(&format!("${}", idx + 1), val);
         }
-        dispatch_line(&line, state, redfish, ssh).await?;
+        dispatch_script_line(&line, state, redfish, ssh).await?;
     }
     Ok(())
 }
