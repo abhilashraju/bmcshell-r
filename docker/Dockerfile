@@ -10,10 +10,18 @@ FROM ${BASE_IMAGE} AS build
 RUN microdnf install -y rust-toolset gcc make && microdnf clean all
 
 WORKDIR /src
+
+# Dependencies are built in their own layer, which is reused (not rebuilt) until Cargo.toml or
+# Cargo.lock change, so a rebuild after editing the sources compiles only bmcshell itself.
 COPY Cargo.toml Cargo.lock ./
+RUN mkdir src && echo 'fn main() {}' > src/main.rs && \
+    cargo build --release --locked && \
+    rm -rf src
+
 COPY src ./src
 COPY resources ./resources
-RUN cargo build --release --locked
+# The sources may be older than the placeholder build above: make cargo rebuild bmcshell
+RUN touch src/main.rs && cargo build --release --locked
 
 
 FROM ${BASE_IMAGE}
