@@ -282,14 +282,29 @@ impl SshManager {
     }
 }
 
-/// Run `cmd` as root: `sudo -i sh -c '<cmd>'`, so pipes, redirects and chains are all
-/// privileged. Commands that already start with `sudo` are left untouched.
+/// Run `cmd` as root: `sudo sh -c '<cmd>'`, so pipes, redirects and chains are all privileged.
+/// Commands that already start with `sudo` are left untouched.
+///
+/// Not `sudo -i`: it hands the command to root's login shell with every special character but `$`
+/// backslash-escaped, so `$VAR` is expanded by that shell before the script sees it.
 pub(crate) fn with_sudo(cmd: &str) -> String {
     let cmd = cmd.trim();
     if cmd == "sudo" || cmd.starts_with("sudo ") {
         cmd.to_string()
     } else {
-        format!("sudo -i sh -c '{}'", cmd.replace('\'', "'\\''"))
+        format!("sudo sh -c '{}'", cmd.replace('\'', "'\\''"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::with_sudo;
+
+    #[test]
+    fn commands_run_as_one_script_under_sudo() {
+        assert_eq!(with_sudo("sudo dmesg"), "sudo dmesg");
+        assert_eq!(with_sudo("echo $HOME | wc -c"), "sudo sh -c 'echo $HOME | wc -c'");
+        assert_eq!(with_sudo("echo 'a b'"), "sudo sh -c 'echo '\\''a b'\\'''");
     }
 }
 
