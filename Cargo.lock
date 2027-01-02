@@ -267,6 +267,7 @@ dependencies = [
  "colored",
  "crossterm 0.28.1",
  "dirs",
+ "libc",
  "rcgen",
  "reedline",
  "reqwest",

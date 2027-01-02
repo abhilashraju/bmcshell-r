@@ -12,6 +12,7 @@ mod graphql_relay;
 mod help;
 mod hw_cmds;
 mod net_cmds;
+mod pipeline;
 mod redfish;
 mod remote;
 mod rf_cmds;

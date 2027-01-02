@@ -206,14 +206,25 @@ fn dispatch_line_impl<'a>(
             return Ok(DispatchOutcome::Continue);
         }
 
-        let args = shell_words::split(trimmed)
+        // `cmd | local-cmd` and `cmd > file`: the command's output goes to a local shell command.
+        let (command, tail) = match crate::pipeline::split(trimmed) {
+            Some((command, tail)) => (command, Some(tail)),
+            None => (trimmed, None),
+        };
+        let args = shell_words::split(command)
             .map_err(|e| BmcError::InvalidArgs(format!("Parse error: {}", e)))?;
 
         if record && !matches!(args.first().map(String::as_str), Some("save")) {
             state.write().await.command_history.push(trimmed.to_string());
         }
 
-        dispatch_args(&args, state, redfish, ssh).await
+        let Some(tail) = tail else {
+            return dispatch_args(&args, state, redfish, ssh).await;
+        };
+        let (outcome, output) = crate::pipeline::capture(dispatch_args(&args, state, redfish, ssh)).await?;
+        let outcome = outcome?;
+        crate::pipeline::run_tail(&tail, &output).await?;
+        Ok(outcome)
     })
 }
 
