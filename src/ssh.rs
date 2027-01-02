@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -308,8 +307,8 @@ mod tests {
     }
 }
 
-/// Open and authenticate a new SSH session (keys from ~/.ssh first, then
-/// keyboard-interactive with `password`).
+/// Open and authenticate a new SSH session with the user name and `password`
+/// (keyboard-interactive; no SSH keys are used).
 pub async fn connect_other(
     host: &str,
     port: u16,
@@ -332,25 +331,8 @@ pub async fn connect_other(
 
     let mut authenticated = false;
 
-    // 1. Try SSH private keys from ~/.ssh/
-    for key_name in ["id_ed25519", "id_rsa"] {
-        if let Some(key_path) = ssh_dir().map(|d| d.join(key_name)) {
-            if key_path.exists() {
-                if let Ok(key_pair) = russh_keys::load_secret_key(&key_path, None) {
-                    if let Ok(true) = handle
-                        .authenticate_publickey(user, Arc::new(key_pair))
-                        .await
-                    {
-                        authenticated = true;
-                        break;
-                    }
-                }
-            }
-        }
-    }
-
-    // 2. Keyboard-interactive (BMC sshd offers `publickey,keyboard-interactive`,
-    //    not plain `password`). Answer every prompt with the configured password.
+    // Keyboard-interactive (BMC sshd offers `publickey,keyboard-interactive`, not plain
+    // `password`). Answer every prompt with the configured password.
     if !authenticated {
         if let Some(ref pw) = password {
             let rejected = || {
@@ -398,7 +380,7 @@ pub async fn connect_other(
 
     if !authenticated {
         return Err(BmcError::Ssh(
-            "SSH authentication failed (no valid key and no password set; run `password <pw>`)"
+            "SSH authentication failed (no password set; run `password <pw>`)"
                 .to_string(),
         ));
     }
@@ -475,10 +457,6 @@ pub async fn run_on(
         stderr: String::from_utf8_lossy(&stderr).into_owned(),
         exit_code,
     })
-}
-
-fn ssh_dir() -> Option<PathBuf> {
-    dirs::home_dir().map(|h| h.join(".ssh"))
 }
 
 struct RawModeGuard;

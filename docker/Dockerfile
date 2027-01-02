@@ -34,8 +34,7 @@ RUN microdnf install -y tar gzip findutils vim-minimal openssl procps-ng iproute
 
 COPY --from=build /src/target/release/bmcshell /usr/local/bin/bmcshell
 
-# Non-root user. Its home is /home/root so that the ~/.ssh mounted by the extension and bmcshell.sh
-# (-v $HOME/.ssh/:/home/root/.ssh/) is the one bmcshell reads.
+# Non-root user. SSH logins to the BMC use the user name and password, so no SSH keys are needed.
 RUN useradd -m -u 1001 -d /home/root bmcshell && \
     mkdir -p /bmcshellhome /bmcshellstate && chown bmcshell:bmcshell /bmcshellhome /bmcshellstate
 
