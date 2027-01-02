@@ -1,0 +1,8 @@
+graph TB
+    B1[Build stage: ubi-minimal and rust-toolset] --> B2[Compile dependencies, cached]
+    B2 --> B3[Compile bmcshell from src and resources]
+    R1[Runtime stage: ubi-minimal and tools] --> R2[Copy the bmcshell binary]
+    B3 --> R2
+    R2 --> R3[User bmcshell uid 1001 and start.sh]
+    V1[Volume bmcshellhome] --> R3
+    V2[Volume bmcshellstate] --> R3

@@ -1,0 +1,23 @@
+sequenceDiagram
+    actor U as User
+    participant C as cli.rs
+    participant P as pipeline.rs
+    participant M as Command module
+    participant S as SshManager
+    participant B as BMC (sshd)
+    participant L as local sh -c
+
+    U->>C: ro.ls /tmp | grep -c ipk
+    C->>P: split(line)
+    P-->>C: command "ro.ls /tmp", tail "grep -c ipk"
+    C->>C: add the line to the history
+    C->>P: capture(dispatch_args(...))
+    P->>M: run command, stdout redirected to a temp file
+    M->>S: exec_command("ls /tmp")
+    S->>B: sudo sh -c 'ls /tmp'
+    B-->>S: output + exit status
+    S-->>M: CommandOutput
+    M-->>P: prints the output
+    P-->>C: captured bytes (colours removed)
+    C->>L: run_tail("grep -c ipk", bytes)
+    L-->>U: 3

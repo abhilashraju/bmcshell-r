@@ -1,0 +1,19 @@
+graph LR
+    U[User] --> REPL[REPL prompt]
+    U --> ONE[Single command mode]
+    REPL --> CLI[cli dispatcher]
+    ONE --> CLI
+    CLI --> PIPE[pipeline pipes and redirects]
+    CLI --> MODS[Command modules]
+    PIPE --> MODS
+    MODS --> RF[Redfish client]
+    MODS --> SSH[SSH manager with sudo]
+    MODS --> STATE[Shared state]
+    CLI --> STATE
+    RF --> BMC[BMC bmcweb and sshd]
+    SSH --> BMC
+    MODS --> SSE[HTTPS server]
+    SSE --> EXT[VS Code extension]
+    SSE --> GQL[GraphQL relay]
+    GQL --> MOBILE[Mobile app]
+    GQL --> BMC
